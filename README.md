@@ -12,8 +12,8 @@
 
 ## 安裝
 
-1. 下載這個專案（Code → Download ZIP）並解壓縮。
-2. 雙擊 `build.bat`。它用 Windows 內建的 C# 編譯器產生 `DCSubtitle.exe`，不用下載其他工具。
+1. 到 [Releases](https://github.com/Konenala21/discord-live-caption/releases/latest) 下載 zip，**整包解壓縮**。`DCSubtitle.exe` 要和 `caption.html` 放在同一個資料夾。
+2. 執行檔沒有程式簽章，Windows 跳出警告時按「其他資訊」→「仍要執行」。不放心的話可以下載原始碼，雙擊 `build.bat` 自己編譯（用 Windows 內建的 C# 編譯器，不用下載其他工具）。
 3. 在 Chrome 開啟 `chrome://settings/accessibility`，打開「即時字幕」和「即時翻譯」。第一次 Chrome 會下載語音模型。
 
 ## 使用
@@ -43,3 +43,7 @@ Discord PTB 或 Canary 版要帶程式名稱，例如 `DCSubtitle.exe DiscordCan
 ## 隱私
 
 語音辨識在你的電腦上進行。開啟翻譯時，**辨識出的字幕文字會傳給 Google**。語音頻道裡有其他人，使用前請告知他們。
+
+## 授權
+
+[MIT](LICENSE)
