@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>DC 字幕</title>
+<style>
+  body { font-family: "Microsoft JhengHei", sans-serif; max-width: 420px; margin: 24px auto; padding: 0 16px; background: #1e1f22; color: #eee; line-height: 1.7; }
+  button { font: inherit; padding: 6px 18px; cursor: pointer; }
+  meter { width: 100%; height: 18px; }
+  #status { color: #9ecbff; }
+  audio { width: 100%; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h2>DC 字幕</h2>
+<p id="status">尚未開始。</p>
+<p>DC 聲音：<meter id="level" min="0" max="1" value="0"></meter></p>
+<button id="start">開始字幕</button>
+<div id="player"></div>
+<p><small>這頁要開著。播放器音量會自動拉到 0，所以不會聽到兩次。拉高可以檢查聲音有沒有傳進來。</small></p>
+
+<script>
+const statusText = document.getElementById('status');
+const levelMeter = document.getElementById('level');
+const startButton = document.getElementById('start');
+const SAMPLE_RATE = 48000;
+const MSE_MIME = 'audio/webm;codecs=opus';
+const KEEP_SECONDS = 30;
+
+let session = null;
+
+// The tray app hides the background window once it sees this title. It is set only after
+// speech has played for a while, so the caption bubble is already on screen by then.
+const READY_TITLE = 'DC 字幕 運作中';
+const SPEECH_SECONDS = 3;
+let heardSeconds = 0;
+
+function noteSpeech(peak, duration) {
+  if (heardSeconds >= SPEECH_SECONDS || peak < 0.02) return;
+  heardSeconds += duration;
+  if (heardSeconds >= SPEECH_SECONDS) setTimeout(() => { document.title = READY_TITLE; }, 5000);
+}
+
+function setStatus(message) {
+  statusText.textContent = message;
+}
+
+// Same playback path as test 2: MediaRecorder -> MediaSource -> <audio>, which Live Caption picks up.
+function createPlayer(stream) {
+  const element = new Audio();
+  const mediaSource = new MediaSource();
+  const recorder = new MediaRecorder(stream, { mimeType: MSE_MIME });
+  const queue = [];
+  mediaSource.addEventListener('sourceopen', () => {
+    const buffer = mediaSource.addSourceBuffer(MSE_MIME);
+    const appendNext = () => {
+      if (buffer.updating || mediaSource.readyState !== 'open') return;
+      if (buffer.buffered.length && element.currentTime - buffer.buffered.start(0) > KEEP_SECONDS * 2) {
+        buffer.remove(0, element.currentTime - KEEP_SECONDS);
+      } else if (queue.length) {
+        buffer.appendBuffer(queue.shift());
+      }
+    };
+    buffer.addEventListener('updateend', () => {
+      // Jump forward if playback has fallen behind the live edge.
+      const end = buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : 0;
+      if (end - element.currentTime > 1.5) element.currentTime = end - 0.3;
+      appendNext();
+    });
+    recorder.addEventListener('dataavailable', async event => {
+      queue.push(await event.data.arrayBuffer());
+      appendNext();
+    });
+    recorder.start(200);
+  }, { once: true });
+  element.src = URL.createObjectURL(mediaSource);
+  element.controls = true;
+  document.getElementById('player').replaceChildren(element);
+  return element;
+}
+
+function playChunk(data) {
+  const { context, destination } = session;
+  const samples = new Int16Array(data);
+  const frames = samples.length / 2;
+  const audio = context.createBuffer(2, frames, SAMPLE_RATE);
+  let peak = 0;
+  for (let channel = 0; channel < 2; channel++) {
+    const output = audio.getChannelData(channel);
+    for (let i = 0; i < frames; i++) {
+      output[i] = samples[i * 2 + channel] / 32768;
+      peak = Math.max(peak, Math.abs(output[i]));
+    }
+  }
+  levelMeter.value = peak;
+  noteSpeech(peak, audio.duration);
+
+  // Keep a small cushion; reset the schedule if it drifts too far either way.
+  const now = context.currentTime;
+  if (session.nextTime < now || session.nextTime > now + 0.6) session.nextTime = now + 0.15;
+  const source = context.createBufferSource();
+  source.buffer = audio;
+  source.connect(destination);
+  source.start(session.nextTime);
+  session.nextTime += audio.duration;
+}
+
+function connect() {
+  const socket = new WebSocket(`ws://${location.host}/audio`);
+  socket.binaryType = 'arraybuffer';
+  let waiting = false;
+  let replaced = false;
+  socket.addEventListener('message', event => {
+    if (typeof event.data !== 'string') return playChunk(event.data);
+    if (event.data === 'replaced') {
+      replaced = true;
+      return setStatus('另一個分頁接手了字幕。要用這頁請重新整理。');
+    }
+    waiting = event.data === 'waiting';
+    setStatus(waiting ? '找不到 Discord，等它開啟中。' : '字幕運作中。');
+  });
+  socket.addEventListener('close', () => {
+    levelMeter.value = 0;
+    if (replaced) return;
+    if (!waiting) setStatus('連線中斷，重試中。小程式有開著嗎？');
+    setTimeout(connect, 3000);
+  });
+}
+
+// Without a click Chrome may refuse to play audio. Check first, so the button stays usable.
+async function canAutoplay() {
+  const probe = new AudioContext();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const allowed = probe.state === 'running';
+  probe.close();
+  return allowed;
+}
+
+async function autoStart() {
+  if (await canAutoplay()) return start();
+  setStatus('按一次「開始字幕」。');
+}
+
+async function start() {
+  if (session) return;
+  const context = new AudioContext({ sampleRate: SAMPLE_RATE });
+  const destination = context.createMediaStreamDestination();
+  const element = createPlayer(destination.stream);
+  session = { context, destination, element, nextTime: 0 };
+
+  // A silent source keeps the stream flowing while no audio arrives.
+  const silence = context.createConstantSource();
+  silence.offset.value = 0;
+  silence.connect(destination);
+  silence.start();
+
+  try {
+    // play() resolves only once data arrives, so request it now (user gesture) and await it last.
+    const playing = element.play();
+    await context.resume();
+    await playing;
+    // Lowered only after playback starts, like the manual test that did show captions.
+    element.volume = 0;
+    startButton.hidden = true;
+    connect();
+  } catch (error) {
+    session = null;
+    context.close();
+    setStatus(`啟動失敗：${error.message}`);
+  }
+}
+
+startButton.addEventListener('click', start);
+// The background window tries to start by itself.
+if (new URLSearchParams(location.search).has('auto')) autoStart();
+</script>
+</body>
+</html>

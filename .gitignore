@@ -1,0 +1,10 @@
+# Only the sources are published; recordings, logs, settings and binaries stay local.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/build.bat
+!/caption.html
+!/CaptionBridge.cs
+!/ProcessLoopback.cs
+!/TrayApp.cs
